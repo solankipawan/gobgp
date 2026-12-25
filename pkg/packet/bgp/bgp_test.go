@@ -3955,6 +3955,23 @@ func Test_LsTLVLinkID(t *testing.T) {
 	}
 }
 
+func Test_LsTLVLinkIDString(t *testing.T) {
+	tests := []struct {
+		name string
+		tlv  LsTLVLinkID
+		want string
+	}{
+		{"Distinct IDs", LsTLVLinkID{Local: 101, Remote: 202}, "{Link ID Remote: 202 Local: 101}"},
+		{"Unknown remote ID", LsTLVLinkID{Local: 101}, "{Link ID Remote: 0 Local: 101}"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.tlv.String())
+		})
+	}
+}
+
 func Test_LsTLVIPv4InterfaceAddr(t *testing.T) {
 	assert := assert.New(t)
 
