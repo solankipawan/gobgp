@@ -3084,6 +3084,106 @@ func TestExtCommunityActionRemoveIgnoresTransitivity(t *testing.T) {
 	}
 }
 
+func newIP6ExtCommunityTestPath(t *testing.T, comms ...string) *Path {
+	t.Helper()
+	a, err := NewExtCommunityAction(oc.SetExtCommunity{
+		Options:               "add",
+		SetExtCommunityMethod: oc.SetExtCommunityMethod{CommunitiesList: comms},
+	})
+	require.NoError(t, err)
+	nlri, err := bgp.NewIPAddrPrefix(netip.MustParsePrefix("10.10.0.0/24"))
+	require.NoError(t, err)
+	path := NewPath(bgp.RF_IPv4_UC, &PeerInfo{AS: 65001}, bgp.PathNLRI{NLRI: nlri}, false, []bgp.PathAttributeInterface{bgp.NewPathAttributeOrigin(0)}, time.Now(), false)
+	path, err = a.Apply(path, nil)
+	require.NoError(t, err)
+	return path
+}
+
+func TestExtCommunityConditionMatchesIP6ExtCommunities(t *testing.T) {
+	// An IPv6 address specific community is in its own attribute (RFC5701),
+	// but an ext-community-set has to match it like any other.
+	const (
+		rt8  = "rt:65001:100"
+		rt6  = "rt:2001:db8::1:100"
+		soo6 = "soo:2001:db8::1:100"
+	)
+
+	for _, tt := range []struct {
+		name   string
+		set    []string
+		option oc.MatchSetOptionsType
+		path   []string
+		want   bool
+	}{
+		{"any, IPv6 only", []string{rt6}, oc.MATCH_SET_OPTIONS_TYPE_ANY, []string{rt6}, true},
+		{"any, IPv6 with an 8-octet community", []string{rt6}, oc.MATCH_SET_OPTIONS_TYPE_ANY, []string{rt8, rt6}, true},
+		{"any, mixed set", []string{rt8, rt6}, oc.MATCH_SET_OPTIONS_TYPE_ANY, []string{rt6}, true},
+		{"any, different value", []string{rt6}, oc.MATCH_SET_OPTIONS_TYPE_ANY, []string{rt8, "rt:2001:db8::1:101"}, false},
+		{"any, different subtype", []string{rt6}, oc.MATCH_SET_OPTIONS_TYPE_ANY, []string{soo6}, false},
+		{"any, no IPv6 community", []string{rt6}, oc.MATCH_SET_OPTIONS_TYPE_ANY, []string{rt8}, false},
+		{"any, 8-octet set", []string{rt8}, oc.MATCH_SET_OPTIONS_TYPE_ANY, []string{rt6}, false},
+		{"all, across both attributes", []string{rt8, rt6}, oc.MATCH_SET_OPTIONS_TYPE_ALL, []string{rt8, rt6}, true},
+		{"all, IPv6 missing", []string{rt8, rt6}, oc.MATCH_SET_OPTIONS_TYPE_ALL, []string{rt8}, false},
+		{"invert, IPv6 present", []string{rt6}, oc.MATCH_SET_OPTIONS_TYPE_INVERT, []string{rt6}, false},
+		{"invert, IPv6 absent", []string{rt6}, oc.MATCH_SET_OPTIONS_TYPE_INVERT, []string{rt8}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			set, err := NewExtCommunitySet(oc.ExtCommunitySet{
+				ExtCommunitySetName: "ecs",
+				ExtCommunityList:    tt.set,
+			})
+			require.NoError(t, err)
+			c, err := NewExtCommunityCondition(oc.MatchExtCommunitySet{
+				ExtCommunitySet: "ecs",
+				MatchSetOptions: tt.option,
+			})
+			require.NoError(t, err)
+			c.set = set
+			assert.Equal(t, tt.want, c.Evaluate(newIP6ExtCommunityTestPath(t, tt.path...), nil))
+		})
+	}
+}
+
+func TestExtCommunityActionRemoveIP6ExtCommunities(t *testing.T) {
+	str := func(comms []bgp.ExtendedCommunityInterface) []string {
+		s := make([]string, 0, len(comms))
+		for _, c := range comms {
+			s = append(s, c.String())
+		}
+		return s
+	}
+
+	for _, tt := range []struct {
+		name   string
+		remove []string
+		want8  []string
+		want6  []string
+	}{
+		{"IPv6 only", []string{"rt:2001:db8::1:100"}, []string{"65001:100"}, []string{"2001:db8::2:200"}},
+		{"all IPv6", []string{"rt:2001:db8::1:100", "rt:2001:db8::2:200"}, []string{"65001:100"}, []string{}},
+		{"8-octet only", []string{"rt:65001:100"}, []string{}, []string{"2001:db8::1:100", "2001:db8::2:200"}},
+		{"both", []string{"rt:65001:100", "rt:2001:db8::1:100"}, []string{}, []string{"2001:db8::2:200"}},
+		{"different subtype", []string{"soo:2001:db8::1:100"}, []string{"65001:100"}, []string{"2001:db8::1:100", "2001:db8::2:200"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := newIP6ExtCommunityTestPath(t, "rt:65001:100", "rt:2001:db8::1:100", "rt:2001:db8::2:200")
+			a, err := NewExtCommunityAction(oc.SetExtCommunity{
+				Options:               "remove",
+				SetExtCommunityMethod: oc.SetExtCommunityMethod{CommunitiesList: tt.remove},
+			})
+			require.NoError(t, err)
+			path, err = a.Apply(path, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want8, str(path.GetExtCommunities()))
+			assert.Equal(t, tt.want6, str(path.GetIP6ExtCommunities()))
+			if len(tt.want6) == 0 {
+				// An empty attribute must not be advertised.
+				assert.Nil(t, path.getPathAttr(bgp.BGP_ATTR_TYPE_IP6_EXTENDED_COMMUNITIES))
+			}
+		})
+	}
+}
+
 func TestExtCommunityActionReplaceKeepsAttributesSeparate(t *testing.T) {
 	// Each list replaces only its own attribute. Replacing with 8-octet
 	// communities alone must not leave a stale IPv6 attribute behind, and

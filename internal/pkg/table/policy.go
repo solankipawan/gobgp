@@ -2447,6 +2447,12 @@ func (c *ExtCommunityCondition) Evaluate(path *Path, _ *PolicyOptions) bool {
 		return found
 	}
 
+	// The fast path only holds two-octet AS patterns, which cannot match the
+	// IPv6 Address Specific Extended Communities, so add them only here.
+	if es6 := path.GetIP6ExtCommunities(); len(es6) > 0 {
+		es = slices.Concat(es, es6)
+	}
+
 	// General path: loop over path ECs, try each matcher. Semantics preserved from original.
 	result := false
 	for _, m := range c.set.matchers {
@@ -2964,21 +2970,26 @@ func RegexpRemoveCommunities(path *Path, exps []*regexp.Regexp) {
 }
 
 func RegexpRemoveExtCommunities(path *Path, exps []*regexp.Regexp, subtypes []bgp.ExtendedCommunityAttrSubType) {
-	comms := path.GetExtCommunities()
-	newComms := make([]bgp.ExtendedCommunityInterface, 0, len(comms))
-	for _, comm := range comms {
-		match := false
-		for idx, exp := range exps {
-			if subTypeEqual(comm, subtypes[idx]) && exp.MatchString(comm.String()) {
-				match = true
-				break
+	remove := func(comms []bgp.ExtendedCommunityInterface) []bgp.ExtendedCommunityInterface {
+		newComms := make([]bgp.ExtendedCommunityInterface, 0, len(comms))
+		for _, comm := range comms {
+			match := false
+			for idx, exp := range exps {
+				if subTypeEqual(comm, subtypes[idx]) && exp.MatchString(comm.String()) {
+					match = true
+					break
+				}
+			}
+			if !match {
+				newComms = append(newComms, comm)
 			}
 		}
-		if !match {
-			newComms = append(newComms, comm)
-		}
+		return newComms
 	}
-	path.SetExtCommunities(newComms, true)
+	path.SetExtCommunities(remove(path.GetExtCommunities()), true)
+	if comms := path.GetIP6ExtCommunities(); len(comms) > 0 {
+		path.SetIP6ExtCommunities(remove(comms), true)
+	}
 }
 
 func RegexpRemoveLargeCommunities(path *Path, exps []*regexp.Regexp) {
